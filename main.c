@@ -56,15 +56,14 @@ int rolldie(int player)
 
 
 //action code when a player stays at a node
+
 void actionNode(int player)
 {
-    switch(type)
-    {
-        //case lecture:
-        default:
-            break;
-    }
+    // 10주차 파일 입출력 테스트 중
+    // 게임 동작은 이후 실습에서 구현
+    (void)player;
 }
+
 
 
 
@@ -92,13 +91,19 @@ int main(int argc, const char * argv[]) {
         return -1;
     }
     
+    
     printf("Reading board component......\n");
-    while () //read a node parameter set
+
+    while (fscanf(fp, "%199s %d %d %d",
+              name, &type, &credit, &energy) == 4)
     {
-        //store the parameter set
+        printf("%s %d %d %d\n", name, type, credit, energy);
+        board_nr++;
     }
-    fclose(fp);
-    printf("Total number of board nodes : %i\n", board_nr);
+
+fclose(fp);
+printf("Total number of board nodes : %i\n", board_nr);
+
     
     
     
@@ -109,13 +114,18 @@ int main(int argc, const char * argv[]) {
         return -1;
     }
     
+   
     printf("\n\nReading food card component......\n");
-    while () //read a food parameter set
+
+    while (fscanf(fp, "%199s %d", name, &energy) == 2)
     {
-        //store the parameter set
+        printf("%s %d\n", name, energy);
+        food_nr++;
     }
+
     fclose(fp);
     printf("Total number of food cards : %i\n", food_nr);
+
     
     
     
@@ -126,13 +136,25 @@ int main(int argc, const char * argv[]) {
         return -1;
     }
     
+   
+   
     printf("\n\nReading festival card component......\n");
-    while () //read a festival card string
+
+    while (fgets(name, sizeof(name), fp) != NULL)
     {
-        //store the parameter set
+        name[strcspn(name, "\r\n")] = '\0';
+
+        if (name[0] == '\0')
+            continue;
+
+        printf("%s\n", name);
+        festival_nr++;
     }
-    fclose(fp);
-    printf("Total number of festival cards : %i\n", festival_nr);
+
+fclose(fp);
+printf("Total number of festival cards : %i\n", festival_nr);
+
+
     
     
     
@@ -147,7 +169,7 @@ int main(int argc, const char * argv[]) {
     */
     
     //3. SM Marble game starts ---------------------------------------------------------------------------------
-    while () //is anybody graduated?
+    while (0) //is anybody graduated?
     {
         int die_result;
         
