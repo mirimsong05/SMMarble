@@ -94,15 +94,26 @@ int main(int argc, const char * argv[]) {
     
     printf("Reading board component......\n");
 
+    
     while (fscanf(fp, "%199s %d %d %d",
-              name, &type, &credit, &energy) == 4)
+                  name, &type, &credit, &energy) == 4)
     {
+        if (smmObj_addNode(name, type, credit, energy) != 0)
+        {
+            printf("Error: Cannot store board node.\n");
+            fclose(fp);
+            return -1;
+        }
+
         printf("%s %d %d %d\n", name, type, credit, energy);
         board_nr++;
     }
 
+
 fclose(fp);
 printf("Total number of board nodes : %i\n", board_nr);
+
+smmObj_printNodes();
 
     
     

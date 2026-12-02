@@ -34,13 +34,20 @@
 
 
 //object generation
-int smmObj_genNode(void);
+
+void smmObj_genNode(void);
+
 
 //member retrieving
 
 
 //element to string
 
+
+
+int smmObj_addNode(const char *name, int type, int credit, int energy);
+
+void smmObj_printNodes(void);
 
 
 #endif /* smm_object_h */
