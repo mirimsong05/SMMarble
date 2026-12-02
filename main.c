@@ -22,10 +22,18 @@ static int food_nr;
 static int festival_nr;
 
 
-static char player_name[MAX_PLAYER][MAX_CHARNAME];
-static int player_position[MAX_PLAYER];
-static int player_energy[MAX_PLAYER];
-static int player_credit[MAX_PLAYER];
+typedef struct
+{
+    char name[MAX_CHARNAME];
+    int position;
+    int energy;
+    int credit;
+    int graduated;
+} smmPlayer_t;
+
+static smmPlayer_t players[MAX_PLAYER];
+
+
 
 
 //function prototypes
@@ -70,12 +78,78 @@ int rolldie(int player)
 
 //action code when a player stays at a node
 
+
+
 void actionNode(int player)
 {
-    // 10주차 파일 입출력 테스트 중
-    // 게임 동작은 이후 실습에서 구현
-    (void)player;
+    int position;
+    int type;
+    int credit;
+    int energy;
+
+    if (player < 0 || player >= MAX_PLAYER)
+        return;
+
+    position = players[player].position;
+    type = smmObj_getNodeType(position);
+
+    // Lecture
+    if (type == SMMNODE_TYPE_LECTURE)
+    {
+        credit = smmObj_getNodeCredit(position);
+        energy = smmObj_getNodeEnergy(position);
+
+        printf("\n%s arrived at a lecture!\n",
+               players[player].name);
+
+        if (players[player].energy >= energy)
+        {
+            players[player].credit += credit;
+            players[player].energy -= energy;
+
+            printf("Credit +%d\n", credit);
+            printf("Energy -%d\n", energy);
+        }
+        else
+        {
+            printf("Not enough energy to take the lecture!\n");
+        }
+
+        if (players[player].credit >= GRADUATE_CREDIT)
+        {
+            players[player].graduated = 1;
+            printf("%s graduated!\n",
+                   players[player].name);
+        }
+    }
+    // Restaurant
+    else if (type == SMMNODE_TYPE_RESTAURANT)
+    {
+        energy = smmObj_getNodeEnergy(position);
+
+        players[player].energy += energy;
+
+        printf("\n%s arrived at a restaurant!\n",
+               players[player].name);
+
+        printf("Energy +%d\n", energy);
+    }
+    // Home
+    else if (type == SMMNODE_TYPE_HOME)
+    {
+        energy = smmObj_getNodeEnergy(position);
+
+        players[player].energy += energy;
+
+        printf("\n%s arrived at home!\n",
+               players[player].name);
+
+        printf("Energy +%d\n", energy);
+    }
 }
+
+
+
 
 
 void generatePlayers(int n, int initEnergy)
@@ -87,14 +161,17 @@ void generatePlayers(int n, int initEnergy)
 
     for (i = 0; i < n; i++)
     {
-        snprintf(player_name[i], MAX_CHARNAME,
+        snprintf(players[i].name, MAX_CHARNAME,
                  "Player%d", i + 1);
 
-        player_position[i] = 0;
-        player_energy[i] = initEnergy;
-        player_credit[i] = 0;
+        players[i].position = 0;
+        players[i].energy = initEnergy;
+        players[i].credit = 0;
+        players[i].graduated = 0;
     }
 }
+
+
 
 
 void printPlayerStatus(int n)
@@ -105,12 +182,18 @@ void printPlayerStatus(int n)
 
     for (i = 0; i < n; i++)
     {
-        printf("Player %d: %s\n", i + 1, player_name[i]);
-        printf("  Position: %d\n", player_position[i]);
-        printf("  Energy: %d\n", player_energy[i]);
-        printf("  Credit: %d\n", player_credit[i]);
+        printf("Player %d: %s\n",
+               i + 1, players[i].name);
+
+        printf("  Position: %d\n", players[i].position);
+        printf("  Energy: %d\n", players[i].energy);
+        printf("  Credit: %d\n", players[i].credit);
+        printf("  Graduated: %s\n",
+               players[i].graduated ? "Yes" : "No");
     }
 }
+
+
 
 
 void goForward(int player, int step)
@@ -123,17 +206,35 @@ void goForward(int player, int step)
         return;
     }
 
-    old_position = player_position[player];
+    old_position = players[player].position;
 
-    player_position[player] =
-        (player_position[player] + step) % board_nr;
+    players[player].position =
+        (players[player].position + step) % board_nr;
+
+
+    if (old_position + step >= board_nr &&
+        players[player].position != 0)
+    {
+        int home_energy = smmObj_getNodeEnergy(0);
+
+        if (smmObj_getNodeType(0) == SMMNODE_TYPE_HOME &&
+            home_energy > 0)
+        {
+            players[player].energy += home_energy;
+
+            printf("%s passed home! Energy +%d\n",
+                   players[player].name, home_energy);
+        }
+    }
+
 
     printf("%s moved %d steps: %d -> %d\n",
-           player_name[player],
+           players[player].name,
            step,
            old_position,
-           player_position[player]);
+           players[player].position);
 }
+
 
 
 int main(int argc, const char * argv[]) {
@@ -186,6 +287,13 @@ printf("Total number of board nodes : %i\n", board_nr);
 
 smmObj_printNodes();
 
+
+printf("\n===== Node Getter Test =====\n");
+
+printf("Node 0 | Type: %d | Credit: %d | Energy: %d\n",
+       smmObj_getNodeType(0),
+       smmObj_getNodeCredit(0),
+       smmObj_getNodeEnergy(0));
     
     
     
@@ -298,38 +406,39 @@ printf("Grade 8: %s\n", smmObj_getGradeName(8));
     printf("Number of players: %d\n", player_nr);
     
     generatePlayers(player_nr, 20);
+
+
     printPlayerStatus(player_nr);
 
     
-    int die_result = rolldie(0);
-
-    printf("Dice result: %d\n", die_result);
-
-    goForward(0, die_result);
-
-    printPlayerStatus(player_nr);
 
     
     //3. SM Marble game starts ---------------------------------------------------------------------------------
-    while (0) //is anybody graduated?
-    {
-        int die_result;
-        
-        //4-1. initial printing
-        //printPlayerStatus();
-        
-        //4-2. die rolling (if not in experiment)
-        
-        
-        //4-3. go forward
-        //goForward();
+    
+    int turn = 0;
 
-		//4-4. take action at the destination node of the board
-        //actionNode();
-        
-        //4-5. next turn
-        
+    // Test: each player takes 2 turns
+    while (turn < player_nr * 2)
+    {
+        int current_player = turn % player_nr;
+        int dice;
+
+        printf("\n===== Turn %d =====\n", turn + 1);
+        printf("%s's turn!\n", players[current_player].name);
+
+        dice = rolldie(current_player);
+
+        printf("Dice result: %d\n", dice);
+
+        goForward(current_player, dice);
+
+        actionNode(current_player);
+
+        printPlayerStatus(player_nr);
+
+        turn++;
     }
+
     
     return 0;
 }

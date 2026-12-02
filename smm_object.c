@@ -13,6 +13,14 @@
 #define MAX_NODETYPE    7
 #define MAX_GRADE       9
 
+typedef struct
+{
+    char name[MAX_CHARNAME];
+    int type;
+    int credit;
+    int energy;
+} smmObject_t;
+
 
 static char smmNodeName[MAX_NODETYPE][MAX_CHARNAME] = {
     "lecture",
@@ -61,11 +69,9 @@ const char* smmObj_getTypeName(int type)
 
 #define MAX_NODE 100
 
-static char board_name[MAX_NODE][MAX_CHARNAME];
-static int board_type[MAX_NODE];
-static int board_credit[MAX_NODE];
-static int board_energy[MAX_NODE];
+static smmObject_t boardnode[MAX_NODE];
 static int board_count = 0;
+
 
 int smmObj_addNode(const char *name, int type, int credit, int energy)
 {
@@ -76,17 +82,18 @@ int smmObj_addNode(const char *name, int type, int credit, int energy)
 
     i = board_count;
 
-    strncpy(board_name[i], name, MAX_CHARNAME - 1);
-    board_name[i][MAX_CHARNAME - 1] = '\0';
+    strncpy(boardnode[i].name, name, MAX_CHARNAME - 1);
+    boardnode[i].name[MAX_CHARNAME - 1] = '\0';
 
-    board_type[i] = type;
-    board_credit[i] = credit;
-    board_energy[i] = energy;
+    boardnode[i].type = type;
+    boardnode[i].credit = credit;
+    boardnode[i].energy = energy;
 
     board_count++;
 
     return 0;
 }
+
 
 
 void smmObj_printNodes(void)
@@ -97,15 +104,39 @@ void smmObj_printNodes(void)
 
     for (i = 0; i < board_count; i++)
     {
-        printf("[%d] %s | Type: %d | Credit: %d | Energy: %d\n",
+        printf("[%d] %s | Type: %s | Credit: %d | Energy: %d\n",
                i + 1,
-               board_name[i],
-               board_type[i],
-               board_credit[i],
-               board_energy[i]);
+               boardnode[i].name,
+               smmObj_getTypeName(boardnode[i].type),
+               boardnode[i].credit,
+               boardnode[i].energy);
     }
 
     printf("Stored nodes: %d\n", board_count);
+}
+
+int smmObj_getNodeType(int index)
+{
+    if (index < 0 || index >= board_count)
+        return -1;
+
+    return boardnode[index].type;
+}
+
+int smmObj_getNodeCredit(int index)
+{
+    if (index < 0 || index >= board_count)
+        return -1;
+
+    return boardnode[index].credit;
+}
+
+int smmObj_getNodeEnergy(int index)
+{
+    if (index < 0 || index >= board_count)
+        return -1;
+
+    return boardnode[index].energy;
 }
 
 

@@ -64,6 +64,11 @@ void smmObj_printFestivals(void);
 #define SMMNODE_TYPE_FESTIVAL      6
 
 const char* smmObj_getTypeName(int type);
+
+int smmObj_getNodeType(int index);
+int smmObj_getNodeCredit(int index);
+int smmObj_getNodeEnergy(int index);
+
 const char* smmObj_getGradeName(int grade);
 
 #endif /* smm_object_h */
