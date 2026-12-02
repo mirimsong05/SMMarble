@@ -63,6 +63,90 @@ void smmObj_printNodes(void)
 }
 
 
+#define MAX_FOOD 100
+
+static char food_name[MAX_FOOD][MAX_CHARNAME];
+static int food_energy[MAX_FOOD];
+static int food_count = 0;
+
+// Store food card information
+int smmObj_addFood(const char *name, int energy)
+{
+    int i;
+
+    if (name == NULL || food_count >= MAX_FOOD)
+        return -1;
+
+    i = food_count;
+
+    strncpy(food_name[i], name, MAX_CHARNAME - 1);
+    food_name[i][MAX_CHARNAME - 1] = '\0';
+
+    food_energy[i] = energy;
+
+    food_count++;
+
+    return 0;
+}
+
+
+void smmObj_printFoods(void)
+{
+    int i;
+
+    printf("\n===== Stored Food Cards =====\n");
+
+    for (i = 0; i < food_count; i++)
+    {
+        printf("[%d] %s | Energy: %d\n",
+               i + 1,
+               food_name[i],
+               food_energy[i]);
+    }
+
+    printf("Stored food cards: %d\n", food_count);
+}
+
+
+#define MAX_FESTIVAL 100
+
+static char festival_name[MAX_FESTIVAL][MAX_CHARNAME];
+static int festival_count = 0;
+
+// Store festival card information
+int smmObj_addFestival(const char *name)
+{
+    int i;
+
+    if (name == NULL || festival_count >= MAX_FESTIVAL)
+        return -1;
+
+    i = festival_count;
+
+    strncpy(festival_name[i], name, MAX_CHARNAME - 1);
+    festival_name[i][MAX_CHARNAME - 1] = '\0';
+
+    festival_count++;
+
+    return 0;
+}
+
+void smmObj_printFestivals(void)
+{
+    int i;
+
+    printf("\n===== Stored Festival Cards =====\n");
+
+    for (i = 0; i < festival_count; i++)
+    {
+        printf("[%d] %s\n",
+               i + 1,
+               festival_name[i]);
+    }
+
+    printf("Stored festival cards: %d\n", festival_count);
+}
+
 
 //object generation
 void smmObj_genNode(void)

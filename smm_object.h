@@ -46,8 +46,13 @@ void smmObj_genNode(void);
 
 
 int smmObj_addNode(const char *name, int type, int credit, int energy);
-
 void smmObj_printNodes(void);
+
+int smmObj_addFood(const char *name, int energy);
+void smmObj_printFoods(void);
+
+int smmObj_addFestival(const char *name);
+void smmObj_printFestivals(void);
 
 
 #endif /* smm_object_h */

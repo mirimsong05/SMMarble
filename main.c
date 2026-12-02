@@ -128,14 +128,26 @@ smmObj_printNodes();
    
     printf("\n\nReading food card component......\n");
 
+    
     while (fscanf(fp, "%199s %d", name, &energy) == 2)
     {
+        if (smmObj_addFood(name, energy) != 0)
+        {
+            printf("Error: Cannot store food card.\n");
+            fclose(fp);
+            return -1;
+        }
+
         printf("%s %d\n", name, energy);
         food_nr++;
     }
 
+
     fclose(fp);
     printf("Total number of food cards : %i\n", food_nr);
+
+
+    smmObj_printFoods();
 
     
     
@@ -151,6 +163,7 @@ smmObj_printNodes();
    
     printf("\n\nReading festival card component......\n");
 
+    
     while (fgets(name, sizeof(name), fp) != NULL)
     {
         name[strcspn(name, "\r\n")] = '\0';
@@ -158,12 +171,22 @@ smmObj_printNodes();
         if (name[0] == '\0')
             continue;
 
+        if (smmObj_addFestival(name) != 0)
+        {
+            printf("Error: Cannot store festival card.\n");
+            fclose(fp);
+            return -1;
+        }
+
         printf("%s\n", name);
         festival_nr++;
     }
 
+
 fclose(fp);
 printf("Total number of festival cards : %i\n", festival_nr);
+
+smmObj_printFestivals();
 
 
     
