@@ -55,4 +55,15 @@ int smmObj_addFestival(const char *name);
 void smmObj_printFestivals(void);
 
 
+#define SMMNODE_TYPE_LECTURE       0
+#define SMMNODE_TYPE_RESTAURANT    1
+#define SMMNODE_TYPE_LABORATORY    2
+#define SMMNODE_TYPE_HOME          3
+#define SMMNODE_TYPE_GOTOLAB       4
+#define SMMNODE_TYPE_FOODCHANCE    5
+#define SMMNODE_TYPE_FESTIVAL      6
+
+const char* smmObj_getTypeName(int type);
+const char* smmObj_getGradeName(int grade);
+
 #endif /* smm_object_h */

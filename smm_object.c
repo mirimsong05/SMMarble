@@ -13,6 +13,52 @@
 #define MAX_NODETYPE    7
 #define MAX_GRADE       9
 
+
+static char smmNodeName[MAX_NODETYPE][MAX_CHARNAME] = {
+    "lecture",
+    "restaurant",
+    "laboratory",
+    "home",
+    "gotoLab",
+    "foodChance",
+    "festival"
+};
+
+static char smmGradeName[MAX_GRADE][MAX_CHARNAME] = {
+    "A+",
+    "A0",
+    "A-",
+    "B+",
+    "B0",
+    "B-",
+    "C+",
+    "C0",
+    "C-"
+};
+
+const char* smmObj_getGradeName(int grade)
+{
+    if (grade < 0 || grade >= MAX_GRADE)
+    {
+        return "unknown";
+    }
+
+    return smmGradeName[grade];
+}
+
+
+
+const char* smmObj_getTypeName(int type)
+{
+    if (type < 0 || type >= MAX_NODETYPE)
+    {
+        return "unknown";
+    }
+
+    return smmNodeName[type];
+}
+
+
 #define MAX_NODE 100
 
 static char board_name[MAX_NODE][MAX_CHARNAME];
