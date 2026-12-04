@@ -1,25 +1,95 @@
 /*
- * SMMarble (Week 10-13 integrated version)
- * Reads original course config files; stores objects in linked lists.
- * Compile: gcc -std=c11 -Wall -Wextra main.c smm_object.c smm_database.c -o SMMarble.exe
+ * SMMarble: implementation based on the 2026 project problem definition.
+ * Compile with: gcc -std=c11 -Wall -Wextra main.c smm_object.c smm_database.c -o SMMarble.exe
+ * The originally provided smm_database.c/.h are used without modification.
  */
-#include <time.h>
 #include <string.h>
+#include <time.h>
 #include "smm_common.h"
 #include "smm_object.h"
 #include "smm_database.h"
 
-#define BOARDFILEPATH "marbleBoardConfig.txt"
-#define FOODFILEPATH "marbleFoodConfig.txt"
-#define FESTFILEPATH "marbleFestivalConfig.txt"
 
-/* Board special-tile rules are extensions; see README.md. */
+/*
+ * Windows console UTF-8 output:
+ * - Win32 console: decode our UTF-8 text and write UTF-16 with WriteConsoleW.
+ * - Redirected stdout (including `| cat`): preserve original UTF-8 bytes.
+ * This avoids depending on the console's legacy ANSI/code-page conversions.
+ */
+#ifdef _WIN32
+#include <windows.h>
+#include <stdarg.h>
+
+static int smmPrintfUtf8(const char *format, ...)
+{
+    va_list args, length_args;
+    int count;
+    char *utf8;
+    HANDLE console;
+    DWORD mode;
+
+    va_start(args, format);
+    va_copy(length_args, args);
+    count = vsnprintf(NULL, 0, format, length_args);
+    va_end(length_args);
+    if (count < 0) {
+        va_end(args);
+        return -1;
+    }
+    utf8 = malloc((size_t)count + 1);
+    if (utf8 == NULL) {
+        va_end(args);
+        return -1;
+    }
+    vsnprintf(utf8, (size_t)count + 1, format, args);
+    va_end(args);
+
+    console = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (console != NULL && console != INVALID_HANDLE_VALUE &&
+        GetConsoleMode(console, &mode)) {
+        int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                         utf8, count, NULL, 0);
+        if (length > 0) {
+            wchar_t *wide = malloc((size_t)length * sizeof(*wide));
+            if (wide != NULL) {
+                DWORD written = 0;
+                BOOL converted = MultiByteToWideChar(
+                    CP_UTF8, MB_ERR_INVALID_CHARS, utf8, count, wide,
+                    length) == length;
+                BOOL output_ok = converted &&
+                    WriteConsoleW(console, wide, (DWORD)length,
+                                  &written, NULL);
+                free(wide);
+                if (output_ok) {
+                    free(utf8);
+                    return count;
+                }
+            }
+        }
+    }
+    /* When piping or redirecting, send raw UTF-8 without transcoding. */
+    if (fwrite(utf8, 1, (size_t)count, stdout) != (size_t)count) {
+        free(utf8);
+        return -1;
+    }
+    free(utf8);
+    return count;
+}
+#define printf smmPrintfUtf8
+#endif
+
+#define BOARDFILEPATH "marbleBoardConfig.txt"
+#define FOODFILEPATH  "marbleFoodConfig.txt"
+#define FESTFILEPATH  "marbleFestivalConfig.txt"
+
 typedef struct {
     char name[MAX_CHARNAME];
     int position;
     int energy;
     int credit;
     int graduated;
+    int experimenting;
+    int experiment_target;
 } smmPlayer_t;
 
 static smmPlayer_t *players = NULL;
@@ -27,6 +97,30 @@ static int player_nr = 0;
 static int board_nr = 0;
 static int food_nr = 0;
 static int festival_nr = 0;
+static int laboratory_pos = -1;
+
+/* Returns 1 for a complete input line, 0 for EOF, -1 for a long line. */
+static int readLine(char *buffer, size_t size)
+{
+    size_t n;
+    int c;
+    if (fgets(buffer, (int)size, stdin) == NULL)
+        return 0;
+    n = strcspn(buffer, "\r\n");
+    if (buffer[n] != '\0') {
+        buffer[n] = '\0';
+        return 1;
+    }
+    if (feof(stdin))
+        return 1;
+    /* If this is an exactly-sized line terminated at EOF, accept it. */
+    c = getchar();
+    if (c == '\n' || c == '\r' || c == EOF)
+        return 1;
+    while (c != '\n' && c != EOF)
+        c = getchar();
+    return -1;
+}
 
 static int addObject(int list_nr, int kind, const char *name,
                      int type, int credit, int energy, int grade)
@@ -44,57 +138,86 @@ static int addObject(int list_nr, int kind, const char *name,
 static int loadBoard(void)
 {
     FILE *fp = fopen(BOARDFILEPATH, "r");
-    char name[MAX_CHARNAME];
-    int type, credit, energy, read_count;
+    char line[512], name[MAX_CHARNAME], trailing;
+    int type, credit, energy, have_experiment = 0;
     if (fp == NULL) {
-        printf("[ERROR] Failed to open %s\n", BOARDFILEPATH);
+        printf("[ERROR] Cannot open %s.\n", BOARDFILEPATH);
         return -1;
     }
-    while ((read_count = fscanf(fp, "%199s %d %d %d", name,
-                                &type, &credit, &energy)) == 4) {
-        if (type < SMMNODE_TYPE_LECTURE || type > SMMNODE_TYPE_FESTIVAL ||
-            addObject(LISTNO_NODE, SMMOBJ_KIND_NODE, name,
-                      type, credit, energy, -1) != 0) {
+    while (fgets(line, sizeof line, fp) != NULL) {
+        size_t p = strspn(line, " \t\r\n");
+        if (line[p] == '\0' || line[p] == '#')
+            continue;
+        if (strchr(line, '\n') == NULL && !feof(fp)) {
+            printf("[ERROR] Board configuration line is too long.\n");
             fclose(fp);
             return -1;
         }
+        if (sscanf(line, " %199s %d %d %d %c", name, &type,
+                   &credit, &energy, &trailing) != 4 ||
+            type < SMMNODE_TYPE_LECTURE || type > SMMNODE_TYPE_FESTIVAL) {
+            printf("[ERROR] Invalid board configuration line: %s\n", line);
+            fclose(fp);
+            return -1;
+        }
+        if (board_nr == 0 && type != SMMNODE_TYPE_HOME) {
+            printf("[ERROR] The first board node must be Home (type 3).\n");
+            fclose(fp);
+            return -1;
+        }
+        if (type == SMMNODE_TYPE_LABORATORY && laboratory_pos < 0)
+            laboratory_pos = board_nr;
+        if (type == SMMNODE_TYPE_GOTOLAB)
+            have_experiment = 1;
+        if (addObject(LISTNO_NODE, SMMOBJ_KIND_NODE, name,
+                      type, credit, energy, -1) != 0) {
+            printf("[ERROR] Cannot allocate board node.\n");
+            fclose(fp);
+            return -1;
+        }
+        ++board_nr;
     }
-    fclose(fp);
-    if (read_count != EOF || smmdb_len(LISTNO_NODE) < 1) {
-        printf("[ERROR] Invalid board configuration.\n");
+    if (ferror(fp)) {
+        fclose(fp);
         return -1;
     }
-    board_nr = smmdb_len(LISTNO_NODE);
-    printf("Total number of board nodes: %d\n", board_nr);
-    printf("Linked list board nodes: %d\n", smmdb_len(LISTNO_NODE));
-    printf("First linked list node: %s\n",
-           smmObj_getObjectName(smmdb_getData(LISTNO_NODE, 0)));
+    fclose(fp);
+    if (board_nr < 1 || (have_experiment && laboratory_pos < 0)) {
+        printf("[ERROR] Board is empty or an Experiment node has no Laboratory.\n");
+        return -1;
+    }
+    printf("Loaded %d board nodes.\n", board_nr);
     return 0;
 }
 
 static int loadFoodCards(void)
 {
     FILE *fp = fopen(FOODFILEPATH, "r");
-    char name[MAX_CHARNAME];
-    int energy, read_count;
+    char line[512], name[MAX_CHARNAME], trailing;
+    int energy;
     if (fp == NULL) {
-        printf("[ERROR] Failed to open %s\n", FOODFILEPATH);
+        printf("[ERROR] Cannot open %s.\n", FOODFILEPATH);
         return -1;
     }
-    while ((read_count = fscanf(fp, "%199s %d", name, &energy)) == 2) {
-        if (addObject(LISTNO_FOODCARD, SMMOBJ_KIND_FOODCARD,
+    while (fgets(line, sizeof line, fp) != NULL) {
+        size_t p = strspn(line, " \t\r\n");
+        if (line[p] == '\0' || line[p] == '#')
+            continue;
+        if (sscanf(line, " %199s %d %c", name, &energy, &trailing) != 2 ||
+            addObject(LISTNO_FOODCARD, SMMOBJ_KIND_FOODCARD,
                       name, 0, 0, energy, -1) != 0) {
+            printf("[ERROR] Invalid food card line: %s\n", line);
             fclose(fp);
             return -1;
         }
+        ++food_nr;
     }
-    fclose(fp);
-    if (read_count != EOF) {
-        printf("[ERROR] Invalid food card configuration.\n");
+    if (ferror(fp)) {
+        fclose(fp);
         return -1;
     }
-    food_nr = smmdb_len(LISTNO_FOODCARD);
-    printf("Total number of food cards: %d\n", food_nr);
+    fclose(fp);
+    printf("Loaded %d food cards.\n", food_nr);
     return 0;
 }
 
@@ -103,27 +226,33 @@ static int loadFestivalCards(void)
     FILE *fp = fopen(FESTFILEPATH, "r");
     char line[MAX_CHARNAME];
     if (fp == NULL) {
-        printf("[ERROR] Failed to open %s\n", FESTFILEPATH);
+        printf("[ERROR] Cannot open %s.\n", FESTFILEPATH);
         return -1;
     }
-    while (fgets(line, sizeof(line), fp) != NULL) {
+    while (fgets(line, sizeof line, fp) != NULL) {
         size_t n = strcspn(line, "\r\n");
         line[n] = '\0';
         if (n == 0)
             continue;
-        if (addObject(LISTNO_FESTCARD, SMMOBJ_KIND_FESTCARD,
-                      line, 0, 0, 0, -1) != 0) {
+        if (n == sizeof line - 1 && !feof(fp)) {
+            printf("[ERROR] Festival mission is too long.\n");
             fclose(fp);
             return -1;
         }
+        if (addObject(LISTNO_FESTCARD, SMMOBJ_KIND_FESTCARD,
+                      line, 0, 0, 0, -1) != 0) {
+            printf("[ERROR] Cannot allocate festival card.\n");
+            fclose(fp);
+            return -1;
+        }
+        ++festival_nr;
     }
     if (ferror(fp)) {
         fclose(fp);
         return -1;
     }
     fclose(fp);
-    festival_nr = smmdb_len(LISTNO_FESTCARD);
-    printf("Total number of festival cards: %d\n", festival_nr);
+    printf("Loaded %d festival cards.\n", festival_nr);
     return 0;
 }
 
@@ -134,316 +263,360 @@ static int readPlayerCount(void)
     for (;;) {
         printf("Enter the number of players (1-%d): ", MAX_PLAYER);
         fflush(stdout);
-        if (fgets(line, sizeof(line), stdin) == NULL)
+        if (readLine(line, sizeof line) != 1)
             return -1;
         if (sscanf(line, " %d %c", &count, &extra) == 1 &&
             count >= 1 && count <= MAX_PLAYER)
             return count;
-        printf("Please enter a number from 1 to %d.\n", MAX_PLAYER);
+        printf("Please enter a number between 1 and %d.\n", MAX_PLAYER);
     }
 }
 
-int generatePlayers(int n, int initEnergy)
+static int generatePlayers(int n, int home_energy)
 {
     int i;
+    char line[MAX_CHARNAME];
     if (n < 1 || n > MAX_PLAYER || players != NULL)
         return -1;
-    players = calloc((size_t)n, sizeof(*players));
+    players = calloc((size_t)n, sizeof *players);
     if (players == NULL)
         return -1;
     player_nr = n;
     for (i = 0; i < n; ++i) {
-        snprintf(players[i].name, sizeof(players[i].name), "Player%d", i + 1);
+        for (;;) {
+            printf("Enter name for player %d: ", i + 1);
+            fflush(stdout);
+            if (readLine(line, sizeof line) != 1)
+                return -1;
+            if (strspn(line, " \t") == strlen(line)) {
+                printf("Player name cannot be blank.\n");
+                continue;
+            }
+            strcpy(players[i].name, line);
+            break;
+        }
         players[i].position = 0;
-        players[i].energy = initEnergy;
+        players[i].energy = home_energy;
         players[i].credit = 0;
         players[i].graduated = 0;
+        players[i].experimenting = 0;
+        players[i].experiment_target = 0;
     }
     return 0;
 }
 
-void printPlayerStatus(int n)
+static void printPlayerStatus(void)
 {
     int i;
     printf("\n===== Player Status =====\n");
-    for (i = 0; i < n; ++i) {
+    for (i = 0; i < player_nr; ++i) {
+        const void *tile = smmdb_getData(LISTNO_NODE, players[i].position);
         printf("Player %d: %s\n", i + 1, players[i].name);
-        printf("  Position: %d\n", players[i].position);
-        printf("  Energy: %d\n", players[i].energy);
-        printf("  Credit: %d\n", players[i].credit);
-        printf("  Graduated: %s\n", players[i].graduated ? "Yes" : "No");
+        printf("  Position: %d (%s)\n", players[i].position,
+               smmObj_getObjectName(tile));
+        printf("  Experimenting: %s", players[i].experimenting ? "Yes" : "No");
+        if (players[i].experimenting)
+            printf(" (success if die >= %d)", players[i].experiment_target);
+        printf("\n  Credit: %d\n  Energy: %d\n",
+               players[i].credit, players[i].energy);
     }
 }
 
-void *findGrade(int player, const char *lectureName)
+static void *findGrade(int player, const char *lecture_name)
 {
-    int i, count;
-    if (players == NULL || player < 0 || player >= player_nr ||
-        lectureName == NULL)
-        return NULL;
-    count = smmdb_len(LISTNO_OFFSET_GRADE + player);
+    int i;
+    int count = smmdb_len(LISTNO_OFFSET_GRADE + player);
     for (i = 0; i < count; ++i) {
         void *obj = smmdb_getData(LISTNO_OFFSET_GRADE + player, i);
-        if (obj != NULL && strcmp(smmObj_getObjectName(obj), lectureName) == 0)
+        if (obj != NULL && strcmp(smmObj_getObjectName(obj), lecture_name) == 0)
             return obj;
     }
     return NULL;
 }
 
-void printGrades(int player)
+static void printGrades(int player)
 {
-    int i, count;
-    if (players == NULL || player < 0 || player >= player_nr)
-        return;
-    count = smmdb_len(LISTNO_OFFSET_GRADE + player);
+    int i;
+    int count = smmdb_len(LISTNO_OFFSET_GRADE + player);
     printf("\n===== %s Grade History =====\n", players[player].name);
     if (count == 0) {
-        printf("No grade records yet.\n");
+        printf("No grades recorded.\n");
         return;
     }
     for (i = 0; i < count; ++i) {
         void *obj = smmdb_getData(LISTNO_OFFSET_GRADE + player, i);
-        if (obj != NULL) {
-            printf("%d. %s | Credit: %d | Grade: %s\n",
-                   i + 1, smmObj_getObjectName(obj),
-                   smmObj_getObjectCredit(obj),
-                   smmObj_getGradeName(smmObj_getObjectGrade(obj)));
-        }
+        printf("%d. %s | Credit: %d | Grade: %s\n",
+               i + 1, smmObj_getObjectName(obj),
+               smmObj_getObjectCredit(obj),
+               smmObj_getGradeName(smmObj_getObjectGrade(obj)));
     }
 }
 
-int rolldie(int player)
+/* Returns 0 on EOF; positive 1..MAX_DIE for the rolled value. */
+static int rolldie(int player)
 {
     char line[80];
     for (;;) {
-        printf("Press Enter to roll a die (g to see grade): ");
+        printf("Press Enter to roll (g to see grades): ");
         fflush(stdout);
-        if (fgets(line, sizeof(line), stdin) == NULL)
-            return 0; /* user ended input */
-        if (line[0] == 'g' || line[0] == 'G') {
+        if (readLine(line, sizeof line) != 1)
+            return 0;
+        if ((line[0] == 'g' || line[0] == 'G') && line[1] == '\0') {
             printGrades(player);
-            continue; /* displaying grades does not consume the turn */
+            continue;
         }
-        if (line[0] == '\n' || line[0] == '\r')
+        if (line[0] == '\0')
             return rand() % MAX_DIE + 1;
-        printf("Enter: roll, g: grade history.\n");
+        printf("Enter only: roll; g: grades.\n");
     }
 }
 
-void goForward(int player, int step)
+/* Adds exactly one Home energy bonus for each passage across node 0. */
+static void goForward(int player, int steps)
 {
-    int old_position, new_position;
-    void *home;
-    if (players == NULL || player < 0 || player >= player_nr ||
-        board_nr <= 0 || step <= 0)
-        return;
-
-    old_position = players[player].position;
-    new_position = (old_position + step) % board_nr;
-    players[player].position = new_position;
-
-    if (old_position + step >= board_nr && new_position != 0) {
-        home = smmdb_getData(LISTNO_NODE, 0);
-        if (home != NULL && smmObj_getObjectType(home) == SMMNODE_TYPE_HOME) {
-            int bonus = smmObj_getObjectEnergy(home);
-            if (bonus > 0) {
-                players[player].energy += bonus;
-                printf("%s passed home! Energy +%d\n",
-                       players[player].name, bonus);
-            }
+    int i;
+    int from = players[player].position;
+    void *home = smmdb_getData(LISTNO_NODE, 0);
+    int home_bonus = smmObj_getObjectEnergy(home);
+    printf("%s moves %d steps from %s:\n", players[player].name, steps,
+           smmObj_getObjectName(smmdb_getData(LISTNO_NODE, from)));
+    for (i = 0; i < steps; ++i) {
+        const void *tile;
+        players[player].position = (players[player].position + 1) % board_nr;
+        tile = smmdb_getData(LISTNO_NODE, players[player].position);
+        printf("  Step %d: %s\n", i + 1, smmObj_getObjectName(tile));
+        if (players[player].position == 0) {
+            players[player].energy += home_bonus;
+            printf("  Passed Home! Energy %+d (now %d)\n",
+                   home_bonus, players[player].energy);
         }
     }
-    printf("%s moved %d steps: %d -> %d\n",
-           players[player].name, step, old_position, new_position);
+    /* Completing enough credits only qualifies the player to graduate.
+       The game ends when the player actually reaches Home (position 0). */
+    if (players[player].position == 0 && players[player].credit >= GRADUATE_CREDIT)
+        players[player].graduated = 1;
 }
 
-static void applyEnergy(int player, int amount)
+/* Returns 1 for 'take', 0 for 'drop', -1 on ended input. */
+static int askTakeLecture(void)
 {
-    int old_energy = players[player].energy;
-    players[player].energy += amount;
-    if (players[player].energy < 0)
-        players[player].energy = 0;
-    printf("Energy %+d (now %d)\n",
-           players[player].energy - old_energy,
-           players[player].energy);
+    char line[80];
+    for (;;) {
+        printf("Take this lecture or drop it? (t/d): ");
+        fflush(stdout);
+        if (readLine(line, sizeof line) != 1)
+            return -1;
+        if ((line[0] == 't' || line[0] == 'T') && line[1] == '\0')
+            return 1;
+        if ((line[0] == 'd' || line[0] == 'D') && line[1] == '\0')
+            return 0;
+        printf("Please enter t or d.\n");
+    }
 }
 
-void actionNode(int player)
+/* Returns -1 on ended input, 0 otherwise. */
+static int actionNode(int player)
 {
-    void *node;
-    int type, energy, credit, pos;
-    if (players == NULL || player < 0 || player >= player_nr)
-        return;
-    pos = players[player].position;
-    node = smmdb_getData(LISTNO_NODE, pos);
-    if (node == NULL)
-        return;
-    type = smmObj_getObjectType(node);
-    credit = smmObj_getObjectCredit(node);
-    energy = smmObj_getObjectEnergy(node);
-
+    smmPlayer_t *p = &players[player];
+    void *tile = smmdb_getData(LISTNO_NODE, p->position);
+    int type = smmObj_getObjectType(tile);
+    int energy = smmObj_getObjectEnergy(tile);
+    int credit = smmObj_getObjectCredit(tile);
     switch (type) {
-    case SMMNODE_TYPE_LECTURE: {
-        int grade;
-        void *gradeObj;
-        printf("%s arrived at a lecture! (%s)\n",
-               players[player].name, smmObj_getObjectName(node));
-        if (findGrade(player, smmObj_getObjectName(node)) != NULL) {
-            printf("%s already completed this lecture!\n",
-                   players[player].name);
-            break;
-        }
-        if (players[player].energy < energy) {
-            printf("Not enough energy! Need %d, have %d.\n",
-                   energy, players[player].energy);
-            break;
-        }
-        grade = rand() % 9;
-        gradeObj = smmObj_genObject(SMMOBJ_KIND_GRADE,
-                     smmObj_getObjectName(node), type, credit, 0, grade);
-        if (gradeObj == NULL) {
-            printf("[ERROR] Failed to allocate grade record.\n");
-            break;
-        }
-        if (smmdb_addTail(LISTNO_OFFSET_GRADE + player, gradeObj) != 0) {
-            free(gradeObj);
-            printf("[ERROR] Failed to save grade record.\n");
-            break;
-        }
-        players[player].credit += credit;
-        players[player].energy -= energy;
-        printf("Credit +%d\nEnergy -%d\nGrade: %s\n", credit, energy,
-               smmObj_getGradeName(grade));
-        printf("Saved grade records: %d\n",
-               smmdb_len(LISTNO_OFFSET_GRADE + player));
-        if (players[player].credit >= GRADUATE_CREDIT) {
-            players[player].graduated = 1;
-            printf("%s graduated!\n", players[player].name);
-        }
-        break;
-    }
-    case SMMNODE_TYPE_RESTAURANT:
-        printf("%s arrived at a restaurant! (%s)\n",
-               players[player].name, smmObj_getObjectName(node));
-        applyEnergy(player, energy);
-        break;
-    case SMMNODE_TYPE_HOME:
-        printf("%s arrived home!\n", players[player].name);
-        applyEnergy(player, energy);
-        break;
-    case SMMNODE_TYPE_LABORATORY:
-        printf("%s arrived at the laboratory!\n", players[player].name);
-        if (players[player].energy >= energy)
-            applyEnergy(player, -energy);
-        else
-            printf("Not enough energy for the lab (%d needed).\n", energy);
-        break;
-    case SMMNODE_TYPE_GOTOLAB: {
-        int i, lab_index = -1;
-        for (i = 0; i < board_nr; ++i) {
-            void *other = smmdb_getData(LISTNO_NODE, i);
-            if (other != NULL && smmObj_getObjectType(other) == SMMNODE_TYPE_LABORATORY) {
-                lab_index = i;
+        case SMMNODE_TYPE_LECTURE: {
+            int choice, grade;
+            const char *lecture = smmObj_getObjectName(tile);
+            printf("Arrived at lecture: %s (credit %d, energy required %d)\n",
+                   lecture, credit, energy);
+            if (findGrade(player, lecture) != NULL) {
+                printf("Already completed: %s. No additional credit.\n", lecture);
                 break;
             }
-        }
-        if (lab_index < 0) {
-            printf("No laboratory tile found.\n");
+            if (p->energy < energy) {
+                printf("Not enough energy for %s. Lecture skipped.\n", lecture);
+                break;
+            }
+            choice = askTakeLecture();
+            if (choice < 0)
+                return -1;
+            if (choice == 0) {
+                printf("Lecture dropped: %s.\n", lecture);
+                break;
+            }
+            grade = rand() % 9;
+            if (addObject(LISTNO_OFFSET_GRADE + player, SMMOBJ_KIND_GRADE,
+                          lecture, SMMNODE_TYPE_LECTURE, credit, 0, grade) != 0) {
+                printf("[ERROR] Failed to record grade.\n");
+                return -1;
+            }
+            p->energy -= energy;
+            p->credit += credit;
+            printf("Lecture completed: %s | Credit +%d | Energy -%d | Grade %s\n",
+                   lecture, credit, energy, smmObj_getGradeName(grade));
+            if (p->credit >= GRADUATE_CREDIT)
+                printf("%s has enough credits. Return to Home to graduate!\n", p->name);
             break;
         }
-        printf("Experiment time! Move to laboratory (%d).\n", lab_index);
-        players[player].position = lab_index;
-        /* Treat a teleport as a direct move, without a home-passing bonus. */
-        {
-            void *lab = smmdb_getData(LISTNO_NODE, lab_index);
-            int lab_energy = smmObj_getObjectEnergy(lab);
-            if (players[player].energy >= lab_energy)
-                applyEnergy(player, -lab_energy);
-            else
-                printf("Not enough energy for the lab (%d needed).\n", lab_energy);
+        case SMMNODE_TYPE_RESTAURANT:
+            p->energy += energy;
+            printf("Restaurant %s: Energy %+d (now %d)\n",
+                   smmObj_getObjectName(tile), energy, p->energy);
+            break;
+        case SMMNODE_TYPE_LABORATORY:
+            /* Arriving normally is NOT the same as entering an experiment. */
+            printf("At Laboratory %s (not automatically experimenting).\n",
+                   smmObj_getObjectName(tile));
+            break;
+        case SMMNODE_TYPE_HOME:
+            /* Energy was already granted on the exact step into Home. */
+            printf("At Home: %s.\n", smmObj_getObjectName(tile));
+            break;
+        case SMMNODE_TYPE_GOTOLAB: {
+            void *laboratory = smmdb_getData(LISTNO_NODE, laboratory_pos);
+            p->experimenting = 1;
+            p->experiment_target = rand() % MAX_DIE + 1;
+            p->position = laboratory_pos;
+            printf("Experiment started! Teleport to Laboratory: %s\n",
+                   smmObj_getObjectName(laboratory));
+            printf("Experiment success requires die >= %d.\n",
+                   p->experiment_target);
+            break;
         }
-        break;
+        case SMMNODE_TYPE_FOODCHANCE: {
+            void *card;
+            if (food_nr <= 0) {
+                printf("No food cards configured.\n");
+                break;
+            }
+            card = smmdb_getData(LISTNO_FOODCARD, rand() % food_nr);
+            p->energy += smmObj_getObjectEnergy(card);
+            printf("Food card %s: Energy %+d (now %d)\n",
+                   smmObj_getObjectName(card), smmObj_getObjectEnergy(card),
+                   p->energy);
+            break;
+        }
+        case SMMNODE_TYPE_FESTIVAL: {
+            void *card;
+            char line[80];
+            if (festival_nr <= 0) {
+                printf("No festival missions configured.\n");
+                break;
+            }
+            card = smmdb_getData(LISTNO_FESTCARD, rand() % festival_nr);
+            printf("Festival mission: %s\n", smmObj_getObjectName(card));
+            printf("Complete the mission, then press Enter: ");
+            fflush(stdout);
+            if (readLine(line, sizeof line) != 1)
+                return -1;
+            printf("Mission acknowledged.\n");
+            break;
+        }
+        default:
+            printf("[ERROR] Unknown node type %d.\n", type);
+            return -1;
     }
-    case SMMNODE_TYPE_FOODCHANCE:
-        if (food_nr > 0) {
-            void *food = smmdb_getData(LISTNO_FOODCARD, rand() % food_nr);
-            printf("Food chance: %s\n", smmObj_getObjectName(food));
-            applyEnergy(player, smmObj_getObjectEnergy(food));
-        } else {
-            printf("No food cards available.\n");
+    return 0;
+}
+
+/* The provided database implementation is intentionally unmodified.
+ * Its cached pointer is reset to the head before deleting each TAIL node,
+ * avoiding its documented stale-cache/head-deletion edge case.
+ */
+static void cleanupDatabase(void)
+{
+    int list;
+    for (list = 0; list < LISTNO_OFFSET_GRADE + MAX_PLAYER; ++list) {
+        while (smmdb_len(list) > 0) {
+            int tail = smmdb_len(list) - 1;
+            (void)smmdb_getData(list, 0); /* reset original database cache */
+            if (smmdb_deleteData(list, tail) != 0)
+                break;
         }
-        break;
-    case SMMNODE_TYPE_FESTIVAL:
-        if (festival_nr > 0) {
-            void *fest = smmdb_getData(LISTNO_FESTCARD, rand() % festival_nr);
-            printf("Festival: %s\n", smmObj_getObjectName(fest));
-        } else {
-            printf("No festival cards available.\n");
-        }
-        break;
-    default:
-        printf("Unknown tile type: %d\n", type);
-        break;
     }
 }
 
 int main(void)
 {
-    int count, turn = 0, winner = -1, stopped = 0;
+    int count;
+    int turn = 0;
+    int winner = -1;
+    int stopped = 0;
+    void *home;
+
+#ifdef _WIN32
+    /* Allow UTF-8 player names in the interactive Windows console. */
+    SetConsoleCP(CP_UTF8);
+    SetConsoleOutputCP(CP_UTF8);
+#endif
     srand((unsigned int)time(NULL));
-    printf("===== SM Marble =====\n");
-
-    if (loadBoard() != 0 || loadFoodCards() != 0 ||
-        loadFestivalCards() != 0) {
+    if (loadBoard() != 0 || loadFoodCards() != 0 || loadFestivalCards() != 0) {
         stopped = 1;
         goto cleanup;
     }
-
+    home = smmdb_getData(LISTNO_NODE, 0);
     count = readPlayerCount();
-    if (count < 0 || generatePlayers(count, 20) != 0) {
-        printf("[ERROR] Failed to create players.\n");
+    if (count < 0 || generatePlayers(count, smmObj_getObjectEnergy(home)) != 0) {
+        printf("[ERROR] Could not initialize players.\n");
         stopped = 1;
         goto cleanup;
     }
-    printPlayerStatus(player_nr);
 
     while (winner < 0) {
         int current_player = turn % player_nr;
-        int dice;
-        printf("\n===== Turn %d =====\n", turn + 1);
-        printf("%s's turn!\n", players[current_player].name);
-        dice = rolldie(current_player);
-        if (dice == 0) {
-            printf("Input ended; game stopped.\n");
+        int die;
+        smmPlayer_t *p = &players[current_player];
+        printf("\n===== Turn %d: %s =====\n", turn + 1, p->name);
+        printPlayerStatus(); /* required at the START of every turn */
+        die = rolldie(current_player);
+        if (die == 0) {
+            printf("Input ended; stopping game.\n");
             stopped = 1;
             break;
         }
-        printf("Dice result: %d\n", dice);
-        goForward(current_player, dice);
-        actionNode(current_player);
-        printPlayerStatus(player_nr);
+        printf("Dice result: %d\n", die);
 
-        if (players[current_player].graduated) {
+        if (p->experimenting) {
+            void *lab = smmdb_getData(LISTNO_NODE, p->position);
+            int cost = smmObj_getObjectEnergy(lab);
+            p->energy -= cost; /* negative values are explicitly allowed */
+            printf("Experiment attempt at %s: Energy -%d (now %d).\n",
+                   smmObj_getObjectName(lab), cost, p->energy);
+            if (die < p->experiment_target) {
+                printf("Experiment failed (rolled %d, need %d). Stay in Laboratory.\n",
+                       die, p->experiment_target);
+                ++turn;
+                continue;
+            }
+            printf("Experiment success! Rolled %d (need %d).\n",
+                   die, p->experiment_target);
+            p->experimenting = 0;
+            p->experiment_target = 0;
+            /* Unlike failure, success allows movement on this turn. */
+        }
+
+        goForward(current_player, die);
+        if (p->graduated) {
             winner = current_player;
-            printf("\n===== GAME OVER =====\n");
-            printf("Winner: %s!\n", players[winner].name);
-            printf("Total Credits: %d\n", players[winner].credit);
+            break; /* game ends immediately on arrival at Home */
+        }
+        if (actionNode(current_player) != 0) {
+            printf("Input ended; stopping game.\n");
+            stopped = 1;
             break;
         }
         ++turn;
     }
 
     if (winner >= 0) {
-        printf("\n===== Winner's Grade History =====\n");
-        printGrades(winner);
+        printf("\n===== GAME OVER =====\n");
+        printf("Winner: %s!\nTotal Credits: %d\n",
+               players[winner].name, players[winner].credit);
+        printGrades(winner); /* winner's course/credit/grade list exactly once */
     }
-    printf("\n===== Final Grade History =====\n");
-    for (int i = 0; i < player_nr; ++i)
-        printGrades(i);
 
 cleanup:
     free(players);
     players = NULL;
-    smmdb_clearAll();
+    cleanupDatabase();
     return stopped ? EXIT_FAILURE : EXIT_SUCCESS;
 }
